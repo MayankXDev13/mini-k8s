@@ -2,16 +2,15 @@ import { jobCriScheduler, jobDispatcherScheduler } from "./queues/queues.js";
 import { jobDispatchWorker, jobCriWorker } from "./queues/workers.js";
 
 async function init() {
-  // Fixed: await the Promise.all so errors surface and the process doesn't exit early
   await Promise.all([
     jobDispatcherScheduler.upsertJobScheduler(
-      "job-dispatcher-scheduler", // repeat-job label (arbitrary, just needs to be stable)
+      "job-dispatcher-scheduler",
       { every: 2 * 1000 },
     ),
 
     jobCriScheduler.upsertJobScheduler(
       "job-cri-scheduler",
-      { every: 10 * 1000 },
+      { every: 5 * 1000 },
     ),
   ]);
 

@@ -15,6 +15,13 @@
       "when": 1773562076473,
       "tag": "0001_parallel_firedrake",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1773571597636,
+      "tag": "0002_tired_nuke",
+      "breakpoints": true
     }
   ]
 }

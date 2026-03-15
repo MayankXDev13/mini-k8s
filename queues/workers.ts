@@ -8,16 +8,19 @@ const docker = new Docker({
   socketPath: `${process.env.HOME}/.docker/desktop/docker.sock`,
 });
 
-
 function pullImage(docker: Docker, imageRef: string): Promise<void> {
   return new Promise((resolve, reject) => {
-    docker.pull(imageRef, (err: Error | null, stream: NodeJS.ReadableStream) => {
-      if (err) return reject(err);
-      docker.modem.followProgress(stream, (err: Error | null) => {
+    docker.pull(
+      imageRef,
+      (err: Error | null, stream: NodeJS.ReadableStream) => {
         if (err) return reject(err);
-        resolve();
-      });
-    });
+
+        docker.modem.followProgress(stream, (err: Error | null) => {
+          if (err) return reject(err);
+          resolve();
+        });
+      },
+    );
   });
 }
 
@@ -69,9 +72,7 @@ export const jobCriWorker = new Worker(
   async () => {
     console.log(`[JobCriWorker]: Checking For New Runnable Jobs...`);
 
-    let jobIds: string[] = [];
-
-    await db.transaction(async (tx) => {
+    const jobIds = await db.transaction(async (tx) => {
       const stmt = sql`
         SELECT id FROM ${jobsTable}
         WHERE ${jobsTable.status} = ${jobStatusEnumValues[1]}
@@ -79,19 +80,30 @@ export const jobCriWorker = new Worker(
         FOR UPDATE SKIP LOCKED
         LIMIT 1;
       `;
-      const result = await tx.execute(stmt);
-      jobIds = result.rows.map((row) => row.id as string);
-      console.log(`[JobCriWorker]: Found ${jobIds.length} RUNNABLE jobs:`, jobIds);
 
-      if (jobIds.length > 0) {
-        await tx.update(jobsTable).set({ status: "RUNNING" }).where(inArray(jobsTable.id, jobIds));
+      const result = await tx.execute(stmt);
+      const ids = result.rows.map((row) => row.id as string);
+
+      console.log(`[JobCriWorker]: Found ${ids.length} RUNNABLE jobs:`, ids);
+
+      if (ids.length > 0) {
+        await tx
+          .update(jobsTable)
+          .set({ status: "RUNNING" })
+          .where(inArray(jobsTable.id, ids));
       }
+
+      return ids;
     });
 
     for (const jobId of jobIds) {
       console.log(`[JobCriWorker]: Processing job ${jobId}`);
 
-      const [job] = await db.select().from(jobsTable).where(eq(jobsTable.id, jobId));
+      const [job] = await db
+        .select()
+        .from(jobsTable)
+        .where(eq(jobsTable.id, jobId));
+
       if (!job) {
         console.warn(`[JobCriWorker]: Job ${jobId} not found, skipping`);
         continue;
@@ -100,30 +112,58 @@ export const jobCriWorker = new Worker(
       const imageRef = `${job.image}:latest`;
 
       try {
-        const existingImages = await docker.listImages({ filters: { reference: [imageRef] } });
-        console.log(`[JobCriWorker]: ${existingImages.length} local image(s) found for ${imageRef}`);
+        const existingImages = await docker.listImages({
+          filters: { reference: [imageRef] },
+        });
+
+        console.log(
+          `[JobCriWorker]: ${existingImages.length} local image(s) found for ${imageRef}`,
+        );
 
         if (existingImages.length === 0) {
+          console.log(`[JobCriWorker]: Pulling image ${imageRef}`);
           await pullImage(docker, imageRef);
         }
 
         console.log(`[JobCriWorker]: Creating container for job ${jobId}`);
+
         const container = await docker.createContainer({
           Image: imageRef,
           Tty: false,
-          HostConfig: { AutoRemove: false },
+          HostConfig: {
+            AutoRemove: false,
+          },
           Cmd: job.cmd?.split(" ") ?? [],
         });
 
         console.log(`[JobCriWorker]: Starting container for job ${jobId}`);
-        await container.start();
-        console.log(`[JobCriWorker]: Container started for job ${jobId}`);
 
+        await container.start();
+
+        console.log(
+          `[JobCriWorker]: Container started for job ${jobId} (${container.id})`,
+        );
+
+        await db
+          .update(jobsTable)
+          .set({
+            containerId: container.id,
+          })
+          .where(eq(jobsTable.id, jobId));
       } catch (error) {
         console.error(`[JobCriWorker]: Error processing job ${jobId}:`, error);
-        await db.update(jobsTable).set({ status: "FAILED" }).where(eq(jobsTable.id, jobId));
+
+        await db
+          .update(jobsTable)
+          .set({ status: "FAILED" })
+          .where(eq(jobsTable.id, jobId));
       }
     }
   },
-  { connection: { host: "127.0.0.1", port: 6379 } },
+  {
+    connection: {
+      host: "127.0.0.1",
+      port: 6379,
+    },
+  },
 );
