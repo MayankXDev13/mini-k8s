@@ -1,17 +1,28 @@
-import { Worker } from "bullmq"; // Removed non-existent `tryCatch` import
+import { Worker } from "bullmq";
 import { db } from "../db/db.js";
 import { jobsTable, jobStatusEnumValues } from "../db/schema.js";
 import { sql, inArray, eq } from "drizzle-orm";
 import Docker from "dockerode";
 
 const docker = new Docker({
-  socketPath: "/var/run/docker.sock",
+  socketPath: `${process.env.HOME}/.docker/desktop/docker.sock`,
 });
 
-// ─── Job Dispatcher Worker ────────────────────────────────────────────────────
-// Moves SUBMITTED jobs → RUNNABLE (batch of 5)
+
+function pullImage(docker: Docker, imageRef: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    docker.pull(imageRef, (err: Error | null, stream: NodeJS.ReadableStream) => {
+      if (err) return reject(err);
+      docker.modem.followProgress(stream, (err: Error | null) => {
+        if (err) return reject(err);
+        resolve();
+      });
+    });
+  });
+}
+
 export const jobDispatchWorker = new Worker(
-  "job-dispatcher", // Fixed: must match Queue("job-dispatcher") in queues.ts
+  "job-dispatcher",
   async () => {
     console.log(`[JobDispatcher]: Checking For New Submitted Jobs...`);
 
@@ -53,10 +64,8 @@ export const jobDispatchWorker = new Worker(
   },
 );
 
-// ─── Job CRI Worker ───────────────────────────────────────────────────────────
-// Picks up RUNNABLE jobs, pulls Docker image if needed, and starts the container
 export const jobCriWorker = new Worker(
-  "job-cri", // Fixed: must match Queue("job-cri") in queues.ts
+  "job-cri",
   async () => {
     console.log(`[JobCriWorker]: Checking For New Runnable Jobs...`);
 
@@ -64,37 +73,25 @@ export const jobCriWorker = new Worker(
 
     await db.transaction(async (tx) => {
       const stmt = sql`
-        SELECT id
-        FROM ${jobsTable}
+        SELECT id FROM ${jobsTable}
         WHERE ${jobsTable.status} = ${jobStatusEnumValues[1]}
         ORDER BY ${jobsTable.createdAt} ASC
         FOR UPDATE SKIP LOCKED
         LIMIT 1;
       `;
-
       const result = await tx.execute(stmt);
       jobIds = result.rows.map((row) => row.id as string);
-
-      console.log(
-        `[JobCriWorker]: Found ${jobIds.length} Jobs In Runnable State`,
-        jobIds,
-      );
+      console.log(`[JobCriWorker]: Found ${jobIds.length} RUNNABLE jobs:`, jobIds);
 
       if (jobIds.length > 0) {
-        await tx
-          .update(jobsTable)
-          .set({ status: "RUNNING" })
-          .where(inArray(jobsTable.id, jobIds));
+        await tx.update(jobsTable).set({ status: "RUNNING" }).where(inArray(jobsTable.id, jobIds));
       }
     });
 
     for (const jobId of jobIds) {
-      const [job] = await db
-        .select()
-        .from(jobsTable)
-        .where(eq(jobsTable.id, jobId));
+      console.log(`[JobCriWorker]: Processing job ${jobId}`);
 
-      // Fixed: guard against job disappearing between transaction and select
+      const [job] = await db.select().from(jobsTable).where(eq(jobsTable.id, jobId));
       if (!job) {
         console.warn(`[JobCriWorker]: Job ${jobId} not found, skipping`);
         continue;
@@ -102,61 +99,31 @@ export const jobCriWorker = new Worker(
 
       const imageRef = `${job.image}:latest`;
 
-      const existingImages = await docker.listImages({
-        filters: { reference: [imageRef] },
-      });
+      try {
+        const existingImages = await docker.listImages({ filters: { reference: [imageRef] } });
+        console.log(`[JobCriWorker]: ${existingImages.length} local image(s) found for ${imageRef}`);
 
-      if (!existingImages || existingImages.length === 0) {
-        console.log(`[JobCriWorker]: Pulling Image ${imageRef}`);
+        if (existingImages.length === 0) {
+          await pullImage(docker, imageRef);
+        }
 
-        // Fixed: docker.pull() returns a stream — must be properly awaited
-        await new Promise<void>((resolve, reject) => {
-          docker.pull(imageRef, (err: Error, stream: NodeJS.ReadableStream) => {
-            if (err) return reject(err);
-            docker.modem.followProgress(stream, (progressErr: Error | null) => {
-              if (progressErr) return reject(progressErr);
-              resolve();
-            });
-          });
+        console.log(`[JobCriWorker]: Creating container for job ${jobId}`);
+        const container = await docker.createContainer({
+          Image: imageRef,
+          Tty: false,
+          HostConfig: { AutoRemove: false },
+          Cmd: job.cmd?.split(" ") ?? [],
         });
 
-        console.log(`[JobCriWorker]: Successfully Pulled Image ${imageRef}`);
-      }
-
-      console.log(`[JobCriWorker]: Creating Container For Job ${jobId}`);
-      const container = await docker.createContainer({
-        Image: imageRef,
-        Tty: false,
-        HostConfig: {
-          AutoRemove: false,
-        },
-        Cmd: job.cmd?.split(" ") ?? [],
-      });
-
-      console.log(`[JobCriWorker]: Starting Container For Job ${jobId}`);
-
-      try {
+        console.log(`[JobCriWorker]: Starting container for job ${jobId}`);
         await container.start();
-        console.log(
-          `[JobCriWorker]: Container Started Successfully For Job ${jobId}`,
-        );
+        console.log(`[JobCriWorker]: Container started for job ${jobId}`);
+
       } catch (error) {
-        // Fixed: mark job as FAILED so it doesn't stay stuck in RUNNING forever
-        console.error(
-          `[JobCriWorker]: Failed To Start Container For Job ${jobId}`,
-          error,
-        );
-        await db
-          .update(jobsTable)
-          .set({ status: "FAILED" })
-          .where(eq(jobsTable.id, jobId));
+        console.error(`[JobCriWorker]: Error processing job ${jobId}:`, error);
+        await db.update(jobsTable).set({ status: "FAILED" }).where(eq(jobsTable.id, jobId));
       }
     }
   },
-  {
-    connection: {
-      host: "127.0.0.1",
-      port: 6379,
-    },
-  },
+  { connection: { host: "127.0.0.1", port: 6379 } },
 );
