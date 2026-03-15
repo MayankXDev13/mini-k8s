@@ -1,5 +1,5 @@
 import { jobCriScheduler, jobDispatcherScheduler, jobWatcherScheduler } from "./queues/queues.js";
-import { jobDispatchWorker, jobCriWorker } from "./queues/workers.js";
+import { jobDispatchWorker, jobCriWorker, jobWatcherWorker } from "./queues/workers.js";
 
 async function init() {
   await Promise.all([
@@ -10,12 +10,12 @@ async function init() {
 
     jobCriScheduler.upsertJobScheduler(
       "job-cri-scheduler",
-      { every: 5 * 1000 },
+      { every: 2 * 1000 },
     ),
 
     jobWatcherScheduler.upsertJobScheduler(
       "job-watcher-scheduler",
-      { every: 10 * 1000 },
+      { every: 2 * 1000 },
     ),
   ]);
 
