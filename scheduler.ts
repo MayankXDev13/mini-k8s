@@ -1,4 +1,4 @@
-import { jobCriScheduler, jobDispatcherScheduler } from "./queues/queues.js";
+import { jobCriScheduler, jobDispatcherScheduler, jobWatcherScheduler } from "./queues/queues.js";
 import { jobDispatchWorker, jobCriWorker } from "./queues/workers.js";
 
 async function init() {
@@ -12,12 +12,18 @@ async function init() {
       "job-cri-scheduler",
       { every: 5 * 1000 },
     ),
+
+    jobWatcherScheduler.upsertJobScheduler(
+      "job-watcher-scheduler",
+      { every: 10 * 1000 },
+    ),
   ]);
 
   console.log("[Init]: Schedulers registered");
   console.log("[Init]: Workers listening", {
     dispatcher: jobDispatchWorker.name,
     cri: jobCriWorker.name,
+    watcher: jobWatcherWorker.name,
   });
 }
 
