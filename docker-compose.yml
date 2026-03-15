@@ -14,11 +14,15 @@ services:
 
       # if you using new pg version don't put /data in end
       - postgres_data:/var/lib/postgresql
-  
-    
 
-      
+  valkey:
+    image: valkey/valkey:latest
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - valkey_data:/data
+
 volumes:
   postgres_data:
-    
-    
+  valkey_data:
